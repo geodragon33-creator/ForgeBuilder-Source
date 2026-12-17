@@ -12,8 +12,7 @@ local selected = nil
 
 local console = { title = "Output", lines = { "Welcome to Forge Hub." } }
 local jobs, editors, buildResults = {}, {}, {}
-local jobSerial = 0
-local jobSession = tostring(os.time()) .. "-" .. tostring(math.floor(os.clock()*1000000))
+local diagEditors, diagCache = {}, {}   -- project dir -> editor id; console line -> file/line
 local openDiagnostic
 local dialog = nil          -- new-project dialog state
 local status = ""
@@ -45,6 +44,7 @@ end
 
 local function setConsole(title, text, project)
   console.title, console.project, console.scroll = title, project and project.dir, 0
+  diagCache = {}
   console.lines = type(text) == "table" and text or splitLines(text, 200)
   if #console.lines == 0 then console.lines = { "(empty)" } end
 end
@@ -52,6 +52,7 @@ end
 local function readProjectLua(dir)
   local src = forge.fs.read(join(dir, "project.lua"))
   if not src then return nil end
+  src = src:gsub("^\239\187\191", ""):gsub("^#[^\n]*", "", 1)   -- same rules as the engine
   local chunk = load(src, "project.lua", "t", {})
   if not chunk then return nil end
   local ok, cfg = pcall(chunk)
@@ -140,8 +141,15 @@ local function jobRunning(kind, p)
 end
 
 local function startJob(kind, args, p, onDone, capture)
-  jobSerial = jobSerial + 1
-  local out = capture and join(HUB, ".forge\\job-" .. jobSession .. "-" .. jobSerial .. ".txt") or nil
+  -- One reusable output file per job type and project, so old job files don't pile up.
+  -- (A job of the same type for the same project never runs twice at once.)
+  local out
+  if capture then
+    local sum = 5381
+    local key = p and p.dir:lower() or "general"
+    for i = 1, #key do sum = (sum * 33 + key:byte(i)) % 4294967296 end
+    out = join(HUB, (".forge\\job-%s-%08x.txt"):format((kind:gsub("[^%w]", "")), sum))
+  end
   local id, err = forge.sys.spawn(args, { output = out })
   if not id then
     setConsole("Error", "Could not start " .. args[1] .. "\n" .. tostring(err))
@@ -167,8 +175,13 @@ local function updateJobs(dt)
     elseif tail and j.out then
       if not j.project or (selected and selected.dir==j.project.dir) then
         local label = j.kind .. " (running)"
+        local text = forge.fs.read(j.out) or ""
         if console.title ~= label or console.project ~= (j.project and j.project.dir) then
-          setConsole(label,forge.fs.read(j.out) or "", j.project)
+          setConsole(label, text, j.project)
+        elseif text ~= "" then
+          -- keep showing new output while the job runs, without jumping the scroll position
+          local lines = splitLines(text, 200)
+          if #lines > 0 then console.lines = lines end
         end
       end
     end
@@ -200,6 +213,13 @@ function actions.scripts(p)
   setConsole("Scripts - "..p.name,"Forge Script Editor is open. Edit your source and save with Ctrl+S.")
 end
 local function diagnostic(p, text)
+  local cacheKey = p.dir .. "\0" .. text
+  local hit = diagCache[cacheKey]
+  if hit ~= nil then
+    if hit then return hit[1], hit[2] end
+    return
+  end
+  local file, line = (function()
   local body=text:match("^ERROR:%s*(.*)") or text:match("^%b[]%s+ERROR:%s*(.*)")
   if not body then return end
   local file,line=body:match("^(.-):(%d+):")
@@ -209,6 +229,9 @@ local function diagnostic(p, text)
   for part in file:gmatch("[^\\]+") do if part:match("[%. ]$") then return end end
   local info=forge.fs.info(join(p.dir,file))
   if info and not info.dir then return file,line end
+  end)()
+  diagCache[cacheKey] = file and { file, line } or false
+  return file, line
 end
 function actions.build(p)
   local id=startJob("Build", { P.forge, "build", p.dir }, p, function(code, text)
@@ -248,10 +271,28 @@ local function startJobCleanup(id)
   editors[#editors+1] = id
 end
 
+local function editorFor(p)
+  local id = diagEditors[p.dir]
+  if id and forge.sys.status(id) ~= "done" then return true end
+  for _, j in ipairs(jobs) do
+    if (j.kind == "Script Editor" or j.kind == "Editor") and j.project and j.project.dir == p.dir then return true end
+  end
+  return false
+end
+
 openDiagnostic = function(p,file,line)
+  if editorFor(p) then
+    -- An editor for this project is already open: ask it to jump instead of opening another window.
+    local request = file .. "\n" .. tostring(line) .. "\n" .. tostring(os.time()) .. "-" .. tostring(os.clock())
+    if forge.sys.allowForeground then forge.sys.allowForeground() end   -- let the editor come to the front
+    if forge.fs.write(join(p.dir, ".forge\\editor-goto.txt"), request) then
+      status = "Showing " .. file .. ":" .. tostring(line) .. " in the open editor"
+      return
+    end
+  end
   local args={P.forge,"run",join(P.root,"editor"),"--",p.dir,"--scripts",file,tostring(line)}
   local id,err=forge.sys.spawn(args)
-  if id then startJobCleanup(id)
+  if id then startJobCleanup(id); diagEditors[p.dir]=id
   else setConsole("Could not open Script Editor",tostring(err),p) end
 end
 

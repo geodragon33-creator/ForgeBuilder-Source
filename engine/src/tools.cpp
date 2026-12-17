@@ -115,9 +115,10 @@ static bool CheckBuildScripts(const fs::path& project, const ProjectConfig& cfg)
         }
         std::string code(static_cast<const char*>(raw), size);
         SDL_free(raw);
-        // Modules use Lua's file-loader rules; the startup script uses a raw buffer.
-        if (!isEntry && code.starts_with("\xEF\xBB\xBF")) code.erase(0, 3);
-        if (!isEntry && code.starts_with("#")) code.replace(0, code.find('\n'), "");
+        // Same rules as the runtime and Lua's file loader: skip a UTF-8 BOM and a first "#" line.
+        (void)isEntry;
+        if (code.starts_with("\xEF\xBB\xBF")) code.erase(0, 3);
+        if (code.starts_with("#")) code.replace(0, code.find('\n'), "");
         if (luaL_loadbuffer(L, code.data(), code.size(), "@source") != LUA_OK) {
             const char* what = lua_tostring(L, -1);
             std::string detail = what ? what : "Lua syntax check failed";

@@ -319,12 +319,19 @@ int win_show(lua_State* L) {
     if (!G.window) return 0;
     SDL_ShowWindow(G.window);
     if (lua_isnone(L, 1) || lua_toboolean(L, 1)) {
-        SDL_RestoreWindow(G.window);
+        // only un-minimise: SDL_RestoreWindow would also shrink a maximised window
+        if (SDL_GetWindowFlags(G.window) & SDL_WINDOW_MINIMIZED) SDL_RestoreWindow(G.window);
         SDL_RaiseWindow(G.window);
         HWND h = MainHwnd();
         if (h) SetForegroundWindow(h);
     }
     return 0;
+}
+// forge.sys.allowForeground(): the app the user is using lets another Forge app bring
+// its window to the front next (Windows otherwise only flashes it in the taskbar).
+int sys_allowForeground(lua_State* L) {
+    lua_pushboolean(L, AllowSetForegroundWindow(ASFW_ANY) != 0);
+    return 1;
 }
 int win_isVisible(lua_State* L) {
     bool v = G.window && !(SDL_GetWindowFlags(G.window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED));
@@ -377,7 +384,8 @@ void RegisterLuaDesktop(lua_State* L) {
     static const luaL_Reg tray[] = {{"show", tray_show}, {"hide", tray_hide}, {"menu", tray_menu}, {"events", tray_events}, {nullptr, nullptr}};
     static const luaL_Reg win[] = {{"popupMenu", win_popupMenu}, {"hide", win_hide}, {"show", win_show},
                                    {"isVisible", win_isVisible}, {"setToolWindow", win_setToolWindow}, {nullptr, nullptr}};
-    static const luaL_Reg sys[] = {{"hotkey", sys_hotkey}, {"hotkeyEvents", sys_hotkeyEvents}, {"cursor", sys_cursor}, {nullptr, nullptr}};
+    static const luaL_Reg sys[] = {{"hotkey", sys_hotkey}, {"hotkeyEvents", sys_hotkeyEvents}, {"cursor", sys_cursor},
+                                   {"allowForeground", sys_allowForeground}, {nullptr, nullptr}};
     AddTo(L, "tray", tray);
     AddTo(L, "window", win);
     AddTo(L, "sys", sys);
@@ -409,7 +417,8 @@ void Desktop_Reset() {}
 void RegisterLuaDesktop(lua_State* L) {
     static const luaL_Reg tray[] = {{"show", falseFn}, {"hide", none}, {"menu", none}, {"events", emptyList}, {nullptr, nullptr}};
     static const luaL_Reg win[] = {{"popupMenu", none}, {"hide", hideFn}, {"show", showFn}, {"isVisible", visFn}, {"setToolWindow", none}, {nullptr, nullptr}};
-    static const luaL_Reg sys[] = {{"hotkey", falseFn}, {"hotkeyEvents", emptyList}, {"cursor", cursorFn}, {nullptr, nullptr}};
+    static const luaL_Reg sys[] = {{"hotkey", falseFn}, {"hotkeyEvents", emptyList}, {"cursor", cursorFn},
+                                   {"allowForeground", falseFn}, {nullptr, nullptr}};
     AddTo(L, "tray", tray);
     AddTo(L, "window", win);
     AddTo(L, "sys", sys);

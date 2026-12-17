@@ -16,6 +16,9 @@ local scenePath = (not scriptOnly and args[2]) or (projectDir .. "\\scenes\\main
 local tab = scriptOnly and "script" or "scene"
 local script = Script.new(projectDir)
 local playJob
+-- Forge Hub writes this file to make an already-open editor jump to an error line
+local gotoFile = projectDir .. "\\.forge\\editor-goto.txt"
+local gotoTimer = 0
 
 local doc                       -- the scene being edited
 local items = {}                -- items[i] = 3D object for doc.objects[i]
@@ -946,6 +949,7 @@ local function drawTabs(w)
 end
 
 function forge.load()
+  if forge.fs.exists(gotoFile) then forge.fs.write(gotoFile, "") end   -- ignore old requests
   if scriptOnly then
     script:enter()
     if args[3] and args[4] then script:goTo(args[3],args[4]) end
@@ -985,7 +989,22 @@ local function shortcuts()
   end
 end
 
+local function checkGotoRequest(dt)
+  gotoTimer = gotoTimer + dt
+  if gotoTimer < 0.4 then return end
+  gotoTimer = 0
+  local request = forge.fs.read(gotoFile)
+  if not request or request == "" then return end
+  forge.fs.write(gotoFile, "")
+  local file, line = request:match("^([^\n]+)\n(%d+)")
+  if not file then return end
+  if tab ~= "script" then tab = "script"; script:enter() end
+  script:goTo(file, line)
+  if forge.window.show then forge.window.show(true) end
+end
+
 function forge.update(dt)
+  checkGotoRequest(dt)
   if playJob and forge.sys.status(playJob)=="done" then playJob=nil end
   if tab=="scene" then
     pollDialog()
@@ -993,7 +1012,7 @@ function forge.update(dt)
   end
 end
 function forge.textinput(text)
-  if tab=="script" and not forge.input.ctrl() then script:input(text) end
+  if tab=="script" and not forge.input.ctrl() then script:type(text) end
 end
 function forge.keypressed(key)
   if tab=="script" then script:key(key,forge.input.ctrl(),forge.input.shift()) end

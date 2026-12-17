@@ -13,6 +13,22 @@ local function split(text)
   for l in (text.."\n"):gmatch("(.-)\n") do out[#out+1]=l end
   return out
 end
+-- Split text into lines and remember each line's own ending ("\r\n", "\n" or "\r"),
+-- so saving a file with mixed endings doesn't rewrite lines you didn't touch.
+local function parse(text)
+  local lines,eols,i={},{},1
+  while true do
+    local s=text:find("[\r\n]",i)
+    if not s then lines[#lines+1]=text:sub(i); break end
+    local e=s
+    if text:sub(s,s)=="\r" and text:sub(s+1,s+1)=="\n" then e=s+1 end
+    lines[#lines+1]=text:sub(i,s-1)
+    eols[#lines]=text:sub(s,e)
+    i=e+1
+  end
+  return lines,eols
+end
+local function copy(t) local o={} for k,v in pairs(t) do o[k]=v end return o end
 local function nextPos(l,c) return utf8.offset(l,2,c) or #l+1 end
 local function prevPos(l,c) return c>1 and (utf8.offset(l,-1,c) or 1) or 1 end
 local function less(ar,ac,br,bc) return ar<br or ar==br and ac<bc end
@@ -22,24 +38,31 @@ local function selected(b)
   return b.ar,b.ac,b.r,b.c
 end
 local function serialize(b)
-  return b.bom..table.concat(b.lines,b.eol)
+  local out={b.bom}
+  for i,l in ipairs(b.lines) do
+    out[#out+1]=l
+    if i<#b.lines then out[#out+1]=b.eols[i] or b.eol end
+  end
+  return table.concat(out)
 end
 local function dirty(b)
   return b.changed
 end
 local function snapshot(b)
-  return {text=table.concat(b.lines,"\n"),r=b.r,c=b.c}
+  return {text=table.concat(b.lines,"\n"),eols=copy(b.eols),r=b.r,c=b.c}
 end
 local function restore(b,snap)
-  b.lines,b.r,b.c=split(snap.text),snap.r,snap.c
+  b.lines,b.eols,b.r,b.c=split(snap.text),copy(snap.eols),snap.r,snap.c
   b.ar,b.ac,b.goal,b.follow,b.changed=nil,nil,nil,true,true
+  b.group=nil
   b.changed=serialize(b)~=b.original
 end
 local function boundedPush(t, item)
   t[#t+1]=item
-  if #t>24 then table.remove(t,1) end
+  if #t>200 then table.remove(t,1) end
 end
-local function replace(b,text)
+-- group: "type" or "del" lets a run of typing (or of Backspace/Delete) undo as one step
+local function replace(b,text,group)
   text=clean(text):gsub("%z","")
   if not utf8.len(text) then return false end
   local ar,ac,br,bc=selected(b)
@@ -52,18 +75,24 @@ local function replace(b,text)
   end
   if #current-removed+#text>MAX then return false end
   if ar==br and ac==bc and text=="" then return true end
-  boundedPush(b.undo,{text=current,r=b.r,c=b.c})
+  local merge=group and b.group==group and b.groupR==b.r and b.groupC==b.c
+  if not merge then boundedPush(b.undo,{text=current,eols=copy(b.eols),r=b.r,c=b.c}) end
   b.redo={}
   local lead,tail=b.lines[ar]:sub(1,ac-1),b.lines[br]:sub(bc)
   local insert=split(text)
   local endcol=#insert[#insert]+1+(#insert==1 and #lead or 0)
   insert[1]=lead..insert[1]; insert[#insert]=insert[#insert]..tail
-  local lines={}
-  for i=1,ar-1 do lines[#lines+1]=b.lines[i] end
-  for _,l in ipairs(insert) do lines[#lines+1]=l end
-  for i=br+1,#b.lines do lines[#lines+1]=b.lines[i] end
-  b.lines,b.r,b.c=lines,ar+#insert-1,endcol
+  local lines,eols={},{}
+  for i=1,ar-1 do lines[#lines+1]=b.lines[i]; eols[#lines]=b.eols[i] end
+  for k,l in ipairs(insert) do
+    lines[#lines+1]=l
+    -- new line breaks use the file's main style; the last piece keeps line br's ending
+    if k<#insert then eols[#lines]=b.eol else eols[#lines]=b.eols[br] end
+  end
+  for i=br+1,#b.lines do lines[#lines+1]=b.lines[i]; eols[#lines]=b.eols[i] end
+  b.lines,b.eols,b.r,b.c=lines,eols,ar+#insert-1,endcol
   b.ar,b.ac,b.goal,b.follow=nil,nil,nil,true
+  b.group,b.groupR,b.groupC=group,b.r,b.c
   b.changed=serialize(b)~=b.original
   return true
 end
@@ -133,8 +162,13 @@ function M:open(rel,reload)
     local bom=raw:sub(1,3)=="\239\187\191" and raw:sub(1,3) or ""
     local text=raw:sub(#bom+1)
     if text:find("%z") or not utf8.len(text) then self.notice="This editor only opens UTF-8 Lua text."; return false end
-    b={lines=split(clean(text)),r=1,c=1,top=1,left=0,undo={},redo={},original=raw,bom=bom,
-      eol=text:find("\r\n",1,true) and "\r\n" or "\n",changed=false}
+    local lines,eols=parse(text)
+    local count={}
+    for _,e in pairs(eols) do count[e]=(count[e] or 0)+1 end
+    local main,mixed="\n",0
+    for e,n in pairs(count) do mixed=mixed+1; if n>(count[main] or 0) then main=e end end
+    b={lines=lines,eols=eols,r=1,c=1,top=1,left=0,undo={},redo={},original=raw,bom=bom,
+      eol=main,mixed=mixed>1,changed=false}
     self.buffers[rel]=b
   end
   self.current=rel; self.buffer=b; self.notice=rel; self.confirm=nil; self.drag=false
@@ -204,6 +238,13 @@ function M:save()
   self.notice="Saved "..self.current
   return true
 end
+function M:type(text)
+  local b=self.buffer
+  if not b then return end
+  local group="type"
+  if text:find("[\r\n]") or text:find("^%s") or selected(b) then group=nil end
+  self:input(text,group)
+end
 function M:hasChanges()
   for _,b in pairs(self.buffers) do if dirty(b) then return true end end
   return false
@@ -212,10 +253,10 @@ function M:openUnsaved()
   if self.buffer and dirty(self.buffer) then return end
   for f,b in pairs(self.buffers) do if dirty(b) then self:open(f); return end end
 end
-function M:input(text)
+function M:input(text,group)
   if not self.buffer then return end
   self.confirm=nil
-  if not replace(self.buffer,text) then self.notice="This edit is too large or is not valid UTF-8." end
+  if not replace(self.buffer,text,group) then self.notice="This edit is too large or is not valid UTF-8." end
 end
 function M:key(k,ctrl,shift)
   local b=self.buffer
@@ -238,6 +279,7 @@ function M:key(k,ctrl,shift)
   if k=="return" then self:input("\n"..(b.lines[b.r]:sub(1,b.c-1):match("^[ \t]*") or "")); return end
   if k=="tab" then self:input("    "); return end
   if k=="backspace" or k=="delete" then
+    local group=not selected(b) and "del" or nil
     if not selected(b) then
       local l=b.lines[b.r]
       if k=="backspace" and b.c>1 then b.ar,b.ac=b.r,prevPos(l,b.c)
@@ -245,7 +287,7 @@ function M:key(k,ctrl,shift)
       elseif k=="delete" and b.c<=#l then b.ar,b.ac=b.r,nextPos(l,b.c)
       elseif k=="delete" and b.r<#b.lines then b.ar,b.ac=b.r+1,1 end
     end
-    self:input(""); return
+    self:input("",group); return
   end
   local vertical=k=="up" or k=="down" or k=="pageup" or k=="pagedown"
   if not vertical and not ({left=true,right=true,home=true,["end"]=true})[k] then return end
@@ -414,7 +456,7 @@ function M:draw(w,h,y,run)
   g.color(T.panel); g.rect("fill",0,h-foot,w,foot)
   ui.label(self.notice or "",16,h-foot,w-330,foot,{size=13,color=T.text})
   if b then
-    local info=("Ln %d, Col %d   |   %s   |   Ctrl+S Save"):format(b.r,cols(b.lines[b.r]:sub(1,b.c-1))+1,b.eol=="\r\n" and "CRLF" or "LF")
+    local info=("Ln %d, Col %d   |   %s   |   Ctrl+S Save"):format(b.r,cols(b.lines[b.r]:sub(1,b.c-1))+1,b.mixed and "Mixed endings (kept)" or b.eol=="\r\n" and "CRLF" or b.eol=="\r" and "CR" or "LF")
     ui.label(info,w-304,h-foot,292,foot,{size=13,color=T.dim,align="right"})
   end
 end

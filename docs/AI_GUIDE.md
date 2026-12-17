@@ -133,6 +133,7 @@ What happened **this frame** (no callbacks needed): `pressed(key)` (includes key
 `memory()` → `{ total, free, used }` (bytes of RAM), `env(name [, value])` (get/set an environment variable),
 `hotkey(name)` → true if registered: a key that works when the app is not focused (`"MediaPlayPause"`, `"MediaNextTrack"`, `"MediaPreviousTrack"`, `"MediaStop"`, `"ctrl+alt+P"`, `"F9"`), `hotkeyEvents()` → names pressed since the last call,
 `cursor()` → x, y, leftDown, rightDown (the mouse anywhere on the screen),
+`allowForeground()` → lets another app (e.g. another Forge app you just signalled) bring its window to the front with `forge.window.show(true)`; call it from the app the user is using,
 `pid()` → this app's process id, `processAlive(pid)`, `windows()` → visible top-level windows `{ {x,y,w,h,class,title,pid,mine}, ... }`.
 
 ## forge.web — web pages inside the window (Windows, Microsoft Edge WebView2)

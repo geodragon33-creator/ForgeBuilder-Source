@@ -95,6 +95,15 @@ static std::string GetStr(lua_State* L, int idx, const char* k, const std::strin
     return v;
 }
 
+// Same rules as Lua's own file loader (used by require): skip a UTF-8 BOM and a first "#" line
+// (keeping its newline so line numbers stay right). Notepad and some editors add the BOM.
+static std::string LuaSourceText(const void* data, size_t size) {
+    std::string code(static_cast<const char*>(data), size);
+    if (code.starts_with("\xEF\xBB\xBF")) code.erase(0, 3);
+    if (code.starts_with("#")) code.erase(0, code.find('\n') == std::string::npos ? code.size() : code.find('\n'));
+    return code;
+}
+
 bool LoadProjectConfig(const fs::path& dir, ProjectConfig& c, std::string& err) {
     fs::path file = dir / "project.lua";
     size_t size = 0;
@@ -102,9 +111,10 @@ bool LoadProjectConfig(const fs::path& dir, ProjectConfig& c, std::string& err) 
     if (!data) { err = "No project.lua found in " + PathU8(dir); return false; }
     lua_State* L = luaL_newstate();
     luaL_openlibs(L);
-    bool ok = luaL_loadbuffer(L, (const char*)data, size, "@project.lua") == LUA_OK &&
-              lua_pcall(L, 0, 1, 0) == LUA_OK;
+    const std::string code = LuaSourceText(data, size);
     SDL_free(data);
+    bool ok = luaL_loadbuffer(L, code.data(), code.size(), "@project.lua") == LUA_OK &&
+              lua_pcall(L, 0, 1, 0) == LUA_OK;
     if (!ok) { err = lua_tostring(L, -1); lua_close(L); return false; }
     if (!lua_istable(L, -1)) { err = "project.lua must 'return { ... }' a table"; lua_close(L); return false; }
     c.name = GetStr(L, -1, "name", c.name);
@@ -235,8 +245,9 @@ static bool LoadScripts() {
     void* data = SDL_LoadFile(PathU8(mainFile).c_str(), &size);
     if (!data) { SetError("Cannot open " + G.cfg.main); return false; }
     std::string chunk = "@" + G.cfg.main;
-    int rc = luaL_loadbuffer(G.L, (const char*)data, size, chunk.c_str());
+    const std::string code = LuaSourceText(data, size);
     SDL_free(data);
+    int rc = luaL_loadbuffer(G.L, code.data(), code.size(), chunk.c_str());
     if (rc != LUA_OK) { SetError(lua_tostring(G.L, -1)); lua_pop(G.L, 1); return false; }
     // run main chunk with traceback
     lua_getglobal(G.L, "debug");

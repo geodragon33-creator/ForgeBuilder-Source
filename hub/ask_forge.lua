@@ -125,10 +125,10 @@ end
 local function send()
   if not review or pending or keyValue() == "" then return end
   local hex = review:gsub(".", function(c) return ("%02x"):format(c:byte()) end)
-  local out = "save:ask-forge-"..tostring(forge.sys.pid()).."-result.json"
+  local out = "save:ask-forge-result.json"   -- reused each time so old results don't pile up
   local ps = (forge.sys.env("SystemRoot") or "C:\\Windows") .. "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
   forge.sys.env("FORGE_ASSIST_REQUEST_HEX",hex)
-  local id = forge.sys.spawn({ps,"-NoProfile","-NonInteractive","-File",hub.."\\ask-forge.ps1"},{output=out})
+  local id = forge.sys.spawn({ps,"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",hub.."\\ask-forge.ps1"},{output=out})
   forge.sys.env("FORGE_ASSIST_REQUEST_HEX","")
   review, scroll = nil, 0
   if id then pending={id=id,out=out,key=selectedKey}; aiAnswer="Waiting for OpenAI..."

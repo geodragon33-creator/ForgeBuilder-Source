@@ -35,7 +35,7 @@ function M.scan(p, step)
     if #findings>=MAX_FINDINGS then trimmed=trimmed+1; return end
     findings[#findings+1]=kind.."  |  "..plain(file).."\n"..plain(message).."\nTry: "..hint
   end
-  local function syntax(file, info)
+  local function syntax(file, info, isEntry)
     if seen[file:lower()] then return end
     seen[file:lower()]=true
     if not info or info.dir then return end
@@ -45,7 +45,7 @@ function M.scan(p, step)
     if not text then add("Check",file,"Could not read this Lua file.","Check the file permissions and scan again."); return end
     bytes, tested=bytes+#text,tested+1
     text=text:gsub("^\239\187\191","")
-    if file=="project.lua" then text=text:gsub("^#![^\n]*","",1) end
+    text=text:gsub("^#[^\n]*","",1)   -- same rules as Forge and Lua's loader
     local chunk,err=load(text,"@"..file,"t",{})
     if not chunk then
       local line,detail=tostring(err):match(":(%d+): (.*)")
@@ -74,7 +74,7 @@ function M.scan(p, step)
     if not info or info.dir then
       add(required and "Error" or "Check",file,"Configured "..label.." was not found.",
         "Restore the file or correct the "..label.." path in project.lua.")
-    elseif required then syntax(file,info) end
+    elseif required then syntax(file,info,true) end
   end
   configured("entry script",cfg.main==nil and "main.lua" or cfg.main,true)
   configured("icon",cfg.icon,false)

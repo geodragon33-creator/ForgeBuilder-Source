@@ -19,6 +19,7 @@ end
 local function readProjectLua(dir)
   local src = forge.fs.read(join(dir, "project.lua"))
   if not src then return nil end
+  src = src:gsub("^\239\187\191", ""):gsub("^#[^\n]*", "", 1)   -- same rules as the engine
   local chunk = load(src, "project.lua", "t", {})
   if not chunk then return nil end
   local ok, cfg = pcall(chunk)

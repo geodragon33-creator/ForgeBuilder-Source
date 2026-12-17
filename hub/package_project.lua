@@ -6,14 +6,14 @@ local M={open=false,scroll=0,serial=0}
 local hub=forge.fs.projectDir()
 local sysroot=forge.sys.env("SystemRoot") or "C:\\Windows"
 local powershell=sysroot.."\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
-local session=("%d-%d"):format(os.time(),math.floor(os.clock()*1000000))
 local function join(a,b) return a:gsub("[\\/]+$","").."\\"..b end
 local function normalize(path)
   return path:gsub("/","\\"):gsub("^%.\\",""):lower()
 end
 local function spawn(mode,choice)
   M.serial=M.serial+1
-  M.result=join(hub,(".forge\\export-%s-%d.json"):format(session,M.serial))
+  M.result=join(hub,".forge\\export-result.json")   -- reused so old files don't pile up
+  forge.fs.write(M.result,"")
   local cmd={powershell,"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",
     join(hub,"project-export.ps1"),"-Mode",mode,"-Project",M.project.dir,"-Result",M.result}
   if choice then
@@ -44,7 +44,11 @@ function M.update()
   if forge.sys.status(M.job)~="done" then return end
   M.job=nil
   local raw=forge.fs.read(M.result)
-  local data=raw and json.decode(raw)
+  local data
+  if raw and raw:find("%S") then
+    local ok,decoded=pcall(json.decode,raw)
+    if ok and type(decoded)=="table" then data=decoded end
+  end
   if not data or not data.ok then
     M.message="Export did not finish."
     M.error=data and data.error or "No result from the export helper. Try reopening the Hub."
@@ -67,7 +71,7 @@ local function create()
   for _,f in ipairs(M.files or {}) do
     if f.include then files[#files+1]={path=f.path,size=f.size,stamp=f.stamp} end
   end
-  local choice=join(hub,(".forge\\export-choice-%s-%d.json"):format(session,M.serial+1))
+  local choice=join(hub,".forge\\export-choice.json")
   if not forge.fs.write(choice,json.encode({files=files})) then M.error="Could not save export selection."; return end
   M.error,M.zip=nil,nil
   spawn("Zip",choice)
